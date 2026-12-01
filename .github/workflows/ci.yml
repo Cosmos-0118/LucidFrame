@@ -33,7 +33,17 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      # ffmpeg-static downloads its binary from GitHub during install, and that download fails now and then
+      # (HTTP 618 and the like). Retry the install instead of failing the whole run on a network blip.
+      - name: Install dependencies
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            npm ci && exit 0
+            echo "::warning::npm ci failed (attempt $attempt of 3)"
+            sleep $((attempt * 15))
+          done
+          exit 1
       # Models are release assets, not git files: cache them by manifest hash so most runs download nothing.
       - uses: actions/cache@v4
         with:
