@@ -1,6 +1,6 @@
 {
   "name": "lucidframe",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Offline AI image and video upscaler. One install, no setup.",
   "private": true,
   "license": "MIT",
