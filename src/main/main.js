@@ -5,7 +5,7 @@
 // There is no HTTP server and no open port: the UI talks to the engine over Electron IPC, so there is
 // nothing for another program or web page on the machine to connect to, and nothing to "start".
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell, utilityProcess } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell, utilityProcess } from "electron";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -263,6 +263,14 @@ function registerIpc() {
     return res.canceled ? settings.get() : settings.set({ outputDir: res.filePaths[0] });
   });
 
+  handle("window:titleBar", (event, colors) => {
+    const hex = /^#[0-9a-f]{6}$/i;
+    if (!hex.test(colors?.color) || !hex.test(colors?.symbolColor)) throw new TypeError("invalid colours");
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (process.platform !== "darwin" && win && !win.isDestroyed()) win.setTitleBarOverlay(titleBarOverlay(colors));
+    return true;
+  });
+
   handle("app:openLogs", async () => {
     fs.mkdirSync(logsDir, { recursive: true });
     await shell.openPath(logsDir);
@@ -291,7 +299,25 @@ app.on("web-contents-created", (_e, contents) => {
   });
 });
 
+const TITLEBAR_HEIGHT = 48; // keep in sync with --titlebar-h in styles.css
+
+/**
+ * The native window buttons drawn over our header. These are only the first-paint colours (same as --panel /
+ * --text-2 in styles.css); once the page loads it reports its real, computed colours ("window:titleBar"),
+ * so the buttons always match the theme the page is actually showing. The height stops 1px short so the
+ * header's bottom border stays visible under them.
+ */
+function titleBarOverlay(colors) {
+  const dark = nativeTheme.shouldUseDarkColors;
+  return {
+    color: colors?.color ?? (dark ? "#0a0a0a" : "#ffffff"),
+    symbolColor: colors?.symbolColor ?? (dark ? "#a1a1a1" : "#5f5f66"),
+    height: TITLEBAR_HEIGHT - 1,
+  };
+}
+
 function createWindow() {
+  const isMac = process.platform === "darwin";
   const win = new BrowserWindow({
     width: 1240,
     height: 820,
@@ -299,8 +325,12 @@ function createWindow() {
     minHeight: 640,
     show: false,
     title: "LucidFrame",
-    backgroundColor: "#000000",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#000000" : "#fafafa", // --bg, so no black flash in light mode
     autoHideMenuBar: true,
+    // No native title bar: the app header is the title bar. Windows/Linux keep the real minimise /
+    // maximise / close buttons (and Windows snap layouts) as an overlay; macOS keeps its traffic lights.
+    titleBarStyle: "hidden",
+    ...(isMac ? { trafficLightPosition: { x: 16, y: 17 } } : { titleBarOverlay: titleBarOverlay() }),
     icon: path.join(root, "build", "icon.png"),
     webPreferences: {
       preload: path.join(import.meta.dirname, "preload.cjs"),

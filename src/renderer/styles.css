@@ -48,6 +48,7 @@
   --shadow: 0 8px 30px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --checker-a: #0d0d0d;
   --checker-b: #121212;
+  --titlebar-h: 48px; /* keep in sync with TITLEBAR_HEIGHT in main.js */
   --radius: 8px;
   --radius-sm: 6px;
   --font: "Geist Variable", "Geist", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -132,7 +133,7 @@ select:disabled {
 .app {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);
-  grid-template-rows: 48px minmax(0, 1fr);
+  grid-template-rows: var(--titlebar-h) minmax(0, 1fr);
   height: 100%;
 }
 .header {
@@ -141,9 +142,15 @@ select:disabled {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  padding: 0 16px;
+  /* Right padding clears the native window buttons (the overlay reports where the free area ends). */
+  padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 16px) 0 16px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag; /* the header is the window's title bar */
+}
+html[data-platform="darwin"] .header {
+  padding-left: 84px; /* room for the traffic lights */
+  padding-right: 16px;
 }
 .header .brand {
   display: flex;

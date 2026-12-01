@@ -17,6 +17,7 @@
   "scripts": {
     "start": "node scripts/start.mjs",
     "dev": "node scripts/dev.mjs",
+    "rebuild": "node rebuild.mjs",
     "models": "node scripts/fetch-models.mjs",
     "build": "vite build --config src/renderer/vite.config.js",
     "pretest": "node scripts/fetch-models.mjs",

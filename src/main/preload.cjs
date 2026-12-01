@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld(
     setSettings: (patch) => invoke("settings:set", patch),
     chooseOutputFolder: () => invoke("settings:chooseOutputFolder"),
 
+    setTitleBar: (colors) => invoke("window:titleBar", colors),
     openLogs: () => invoke("app:openLogs"),
     openProjectPage: () => invoke("app:openProjectPage"),
   }),
