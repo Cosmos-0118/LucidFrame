@@ -5,6 +5,7 @@ results, regime A, so the picture shows typical results instead of the best ones
 on those scenes again and lays the faces side by side.
 
     python tools/bench/make_figure.py --before <worktree of the old commit> --after <repo> --node <node.exe>
+        [--before-models <old models folder>] [--rows .bench/out/compare_scenes_final.json] [--before-label "Previous release"]
 """
 from __future__ import annotations
 
@@ -29,12 +30,16 @@ def main():
     ap.add_argument("--after", type=Path, default=ROOT)
     ap.add_argument("--node", required=True)
     ap.add_argument("--out", type=Path, default=ROOT / "docs" / "restore-compare.jpg")
+    ap.add_argument("--before-models", type=Path, help="models folder for the --before app (LUCIDFRAME_MODELS)")
+    ap.add_argument("--rows", type=Path, default=ROOT / ".bench" / "out" / "compare_scenes.json", help="compare_scenes.py results to pick faces from")
+    ap.add_argument("--before-label", default="Previous Restore")
     args = ap.parse_args()
     args.before, args.after = args.before.resolve(), args.after.resolve()
+    before_models = args.before_models.resolve() if args.before_models else None
 
     regime = next(r for r in REGIMES if r.startswith("A"))
     width, blur, noise, quality = REGIMES[regime]
-    rows = [r for r in json.loads((ROOT / ".bench" / "out" / "compare_scenes.json").read_text()) if r["regime"] == regime]
+    rows = [r for r in json.loads(args.rows.read_text()) if r["regime"] == regime]
     by = {(r["scene"], r["face"], r["variant"]): r for r in rows}
     keys = sorted({(r["scene"], r["face"]) for r in rows}, key=lambda k: by[k + ("before",)]["lpips"] - by[k + ("after",)]["lpips"])
     picks, seen = [], set()
@@ -60,7 +65,7 @@ def main():
             cv2.imwrite(str(src), lq[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 98])
             outs = {
                 "photo": run(args.node, args.after, src, tmp / "o1" / src.stem, ["--faces", "off"]),
-                "before": run(args.node, args.before, src, tmp / "o2" / src.stem, []),
+                "before": run(args.node, args.before, src, tmp / "o2" / src.stem, [], before_models),
                 "after": run(args.node, args.after, src, tmp / "o3" / src.stem, []),
             }
             cx, cy = kps.mean(0)
@@ -73,7 +78,7 @@ def main():
             tiles.append(crop(gt))
             strips.append(np.concatenate(tiles, axis=1))
 
-    labels = ["Input (bicubic)", "Photo model only", "Previous Restore", "Restore now", "Original"]
+    labels = ["Input (bicubic)", "Photo model only", args.before_label, "Restore now", "Original"]
     head = np.full((34, TILE * 5, 3), 255, np.uint8)
     for i, text in enumerate(labels):
         cv2.putText(head, text, (i * TILE + 10, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (30, 30, 30), 1, cv2.LINE_AA)

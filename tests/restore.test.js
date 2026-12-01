@@ -25,7 +25,7 @@ import {
   similarityTransform,
   warpToCrop,
 } from "../src/engine/restore/faces.js";
-import { CLEANUP_THRESHOLD, SOFT_EDGE_WIDTH, cleanupStrength, faceWeight, runImagePipeline } from "../src/engine/restore/pipeline.js";
+import { CLEANUP_FULL, CLEANUP_START, CLEANUP_THRESHOLD, SOFT_EDGE_WIDTH, cleanupStrength, faceWeight, runImagePipeline } from "../src/engine/restore/pipeline.js";
 
 const fixture = path.join(import.meta.dirname, "fixtures", "portrait.jpg");
 
@@ -420,11 +420,11 @@ describe("GPU sanity check", () => {
 });
 
 describe("pipeline decisions", () => {
-  it("cleanup strength ramps from half to full across the borderline range", () => {
-    assert.equal(cleanupStrength({ blockiness: CLEANUP_THRESHOLD }, "auto"), 0.5);
+  it("cleanup strength ramps from CLEANUP_START to full across the borderline range", () => {
+    assert.equal(cleanupStrength({ blockiness: CLEANUP_THRESHOLD }, "auto"), CLEANUP_START);
     assert.equal(cleanupStrength({ blockiness: 1.6 }, "auto"), 1);
-    const mid = cleanupStrength({ blockiness: 1.35 }, "auto");
-    assert.ok(mid > 0.5 && mid < 1, `${mid}`);
+    const mid = cleanupStrength({ blockiness: (CLEANUP_THRESHOLD + CLEANUP_FULL) / 2 }, "auto");
+    assert.ok(mid > CLEANUP_START && mid < 1, `${mid}`);
     assert.equal(cleanupStrength({ blockiness: 1.0 }, "on"), 1);
   });
 
@@ -518,12 +518,12 @@ describe("runImagePipeline (fake upscaler)", () => {
     for (let quality = 60; quality >= 20 && !mid; quality -= 2) {
       const candidate = await portrait({ quality });
       const score = measureBlockiness(candidate).score;
-      if (score > CLEANUP_THRESHOLD + 0.03 && score < 1.4) mid = candidate;
+      if (score > CLEANUP_THRESHOLD + 0.03 && score < CLEANUP_FULL - 0.03) mid = candidate;
     }
     assert.ok(mid, "no JPEG quality gives a borderline score on the fixture");
     const up = fake();
     const r = await run(up, mid, { faces: "off" });
-    assert.ok(r.restore.cleanup.strength > 0.5 && r.restore.cleanup.strength < 1);
+    assert.ok(r.restore.cleanup.strength > CLEANUP_START && r.restore.cleanup.strength < 1);
     assert.ok(r.cleaned);
   });
 

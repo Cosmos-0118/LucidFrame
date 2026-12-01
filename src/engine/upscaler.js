@@ -6,8 +6,9 @@ import sharp from "sharp";
 import { log } from "./log.js";
 import { ModelRegistry } from "./models.js";
 import { PROVIDER_LABELS, Runtime } from "./runtime.js";
-import { upscaleTiled } from "./tiling.js";
+import { planAxis, upscaleTiled } from "./tiling.js";
 import { CROP, DETECT_SIZE, detectFaces, isPlausibleRestoration, restoreFaces } from "./restore/faces.js";
+import { MULTIPLE, midFrame } from "./interpolate.js";
 
 /** Largest image we will produce (matches sharp/libvips' own ceiling, 16383²). */
 export const MAX_OUTPUT_PIXELS = 268_000_000;
@@ -15,6 +16,14 @@ export const MAX_OUTPUT_PIXELS = 268_000_000;
 // Context margin and blend overlap, in input pixels (see tests/tiling.test.js for the evidence behind these).
 const MARGIN = 12;
 const OVERLAP = 16;
+/** Fixed cost of one model call, in window pixels (~10 ms of a GPU that does a 256 px window in ~320 ms). */
+const CALL_COST_PX = 2000;
+
+/** Work of tiling a width x height image with fixed size x size windows: pixels the model runs on, plus per call. */
+export function tilingCost(width, height, size) {
+  const calls = planAxis(width, size, MARGIN, OVERLAP, { fixed: true }).tiles.length * planAxis(height, size, MARGIN, OVERLAP, { fixed: true }).tiles.length;
+  return calls * (size * size + CALL_COST_PX);
+}
 
 export const SCALES = [2, 3, 4];
 
@@ -155,6 +164,21 @@ export class Upscaler {
   }
 
   /**
+   * Frame interpolation for smooth video: `{mid(a, b, w, h)}` returns the frame halfway between two RGB frames (see
+   * interpolate.js). Null when the RIFE model is missing or will not load, so video can fall back to ffmpeg's filter.
+   */
+  async interpolator() {
+    try {
+      const { model, file } = await this.registry.resolveTool("interpolate");
+      const session = await this.runtime.loadStatic(model, file, [1, 7, MULTIPLE, MULTIPLE]);
+      return { provider: session.provider, mid: (a, b, w, h) => midFrame(session, a, b, w, h) };
+    } catch (err) {
+      log.warn(`frame interpolation model unavailable: ${String(err.message).split("\n")[0]}`);
+      return null;
+    }
+  }
+
+  /**
    * Redraw the given faces of an upscaled image in place; returns how many were restored. With `source` (the picture
    * before upscaling) and faces that carry `srcKps`, the restorer works from the original pixels (see faces.js).
    */
@@ -185,7 +209,7 @@ export class Upscaler {
   async #pass(img, model, file, { signal, onTile, onRetry }) {
     let maxSize = Infinity;
     for (let attempt = 0; ; attempt++) {
-      const session = await this.runtime.load(model, file, { maxSize });
+      const session = await this.runtime.load(model, file, { maxSize, cost: (size) => tilingCost(img.width, img.height, size) });
       this.lastDevice = session.provider;
       try {
         return await upscaleTiled(img, {

@@ -119,9 +119,10 @@ describe("video upscaling (real models, real ffmpeg)", () => {
   it("can interpolate to double the frame rate", async () => {
     const input = await makeClip(path.join(dir, "smooth.mp4"), { width: 64, height: 48, rate: "10", seconds: 1, audio: false });
     const r = await upscale(input, { smooth: true });
+    assert.equal(r.interpolation, "rife");
     const out = await probe(r.output);
     assert.equal(out.video.fps, 20);
-    // 10 source frames → 20 output frames, including the tail that minterpolate alone would drop.
+    // 10 source frames → 20 output frames: 9 in-between frames, plus the last one held so the clip keeps its length.
     assert.equal(await countFrames(r.output), 20);
     assert.ok(Math.abs(out.duration - 1) < 0.1, `duration ${out.duration}`);
   });

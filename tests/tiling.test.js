@@ -162,6 +162,27 @@ describe("upscaleTiled", () => {
     assert.equal(calls, 2, "must stop before running another tile");
   });
 
+  it("pipelines tiles: one inference in flight, its input never touched meanwhile, same result", async () => {
+    const img = { data: patternRGB(300, 220), width: 300, height: 220 };
+    const opts = { maxSize: 96, scale: 2, margin: 12, overlap: 16 };
+    const ref = await upscaleTiled(img, { ...opts, infer: nearestModel(2) });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const out = await upscaleTiled(img, {
+      ...opts,
+      infer: async (chw, w, h) => {
+        maxInFlight = Math.max(maxInFlight, ++inFlight);
+        const before = chw.slice(0, 3 * w * h);
+        await new Promise((r) => setTimeout(r, 2)); // the "GPU" is busy; painting the previous tile happens now
+        assert.deepEqual(chw.subarray(0, 3 * w * h), before, "input buffer changed during inference");
+        inFlight--;
+        return nearestModel(2)(before, w, h);
+      },
+    });
+    assert.equal(maxInFlight, 1);
+    assert.ok(out.data.equals(ref.data));
+  });
+
   it("rejects a model that returns the wrong amount of data", async () => {
     const img = { data: patternRGB(20, 20), width: 20, height: 20 };
     await assert.rejects(upscaleTiled(img, { maxSize: 96, scale: 2, margin: 12, overlap: 16, infer: async () => new Float32Array(10) }), /expected/);

@@ -18,10 +18,25 @@ import { measureSoftness } from "./softness.js";
 export const CLEANUP_MODES = ["auto", "on", "off"];
 export const FACE_MODES = ["auto", "always", "off"];
 
-/** Blockiness score from which "auto" cleans (clean photos score 1.0–1.05; JPEG quality ≈ 55 scores 1.25–1.3). */
-export const CLEANUP_THRESHOLD = 1.25;
-/** From the threshold up to here the cleanup is blended in at half to full strength; beyond it, full. */
-const CLEANUP_FULL = 1.45;
+/**
+ * Blockiness score from which "auto" cleans. Clean photos score 1.0–1.05 (90% under 1.05), web JPEGs (q75) 1.0–1.14,
+ * damaged ones (blur + noise + JPEG q55) mostly 1.14–1.4. Tuned with tools/bench/bench_tweaks.py: cleanup gains
+ * 0.02–0.16 LPIPS on every damaged photo, costs a little on clean ones and is a wash on web JPEGs, and this
+ * threshold beat the previous 1.25 on held-out images in 10 of 10 cross-validation splits.
+ */
+export const CLEANUP_THRESHOLD = 1.14;
+/** Strength at the threshold: damaged photos just over it gain most from a near-full cleanup. */
+export const CLEANUP_START = 0.75;
+/** From the threshold up to here the cleanup is blended in from CLEANUP_START to full strength; beyond it, full. */
+export const CLEANUP_FULL = 1.29;
+const UPSCALE_CLEANUP = { threshold: CLEANUP_THRESHOLD, start: CLEANUP_START, full: CLEANUP_FULL };
+
+/**
+ * The gentler curve for the pixels the face restorer reads (calibrated on faces with tools/bench/compare_scenes.py).
+ * The upscaling curve above smooths away detail a restorer needs to keep a likeness: used for faces too, it cost
+ * 0.044 identity and 0.010 LPIPS on 80 faces, with 89% of faces worse.
+ */
+export const FACE_CLEANUP = { threshold: 1.25, start: 0.5, full: 1.45 };
 
 /** Median edge width (pixels) from which an image counts as soft/out of focus; sharp photos measure 2–6, blur of 2 px or more 9+. */
 export const SOFT_EDGE_WIDTH = 9;
@@ -40,14 +55,16 @@ const MIN_WEIGHT = 0.05;
 export const clamp01 = (x) => Math.min(1, Math.max(0, x));
 
 /**
- * How strongly cleanup is blended in: 1 for clearly damaged images, less for borderline ones.
+ * How strongly cleanup is blended in: 1 for clearly damaged images, less for borderline ones, 0 when nothing calls
+ * for it.
  * @param {{blockiness?:number|null, edgeWidth?:number|null}} measures
+ * @param {{threshold:number, start:number, full:number}} [curve] blockiness curve (FACE_CLEANUP for face sources)
  */
-export function cleanupStrength({ blockiness, edgeWidth }, mode) {
+export function cleanupStrength({ blockiness, edgeWidth }, mode, curve = UPSCALE_CLEANUP) {
   if (mode === "on") return 1;
-  const blocks = blockiness != null && blockiness >= CLEANUP_THRESHOLD ? 0.5 + 0.5 * clamp01((blockiness - CLEANUP_THRESHOLD) / (CLEANUP_FULL - CLEANUP_THRESHOLD)) : 0;
+  const blocks = blockiness != null && blockiness >= curve.threshold ? curve.start + (1 - curve.start) * clamp01((blockiness - curve.threshold) / (curve.full - curve.threshold)) : 0;
   const blur = edgeWidth != null && edgeWidth >= SOFT_EDGE_WIDTH ? 0.6 + 0.4 * clamp01((edgeWidth - SOFT_EDGE_WIDTH) / (SOFT_FULL - SOFT_EDGE_WIDTH)) : 0;
-  return Math.max(blocks, blur, 0.5);
+  return Math.max(blocks, blur);
 }
 
 /** Weight of one face for a given mode: 1 = fully restore, 0 = leave alone. `width` is the face width in source px. */
@@ -98,6 +115,7 @@ export async function runImagePipeline(upscaler, rgb, opts) {
 
   // ── 1. cleanup ──
   let work = rgb;
+  let faceSource = rgb; // what the face restorer reads: cleaned more gently than the upscaler's input
   let doCleanup = false;
   if (cleanup !== "off") {
     const { score } = measureBlockiness(rgb);
@@ -121,8 +139,12 @@ export async function runImagePipeline(upscaler, rgb, opts) {
       upscaler.cleanRGB(rgb, { signal, onProgress: ({ fraction, message }) => progress(cleanSpan * fraction, message) }),
     );
     if (cleaned) {
-      const strength = cleanupStrength({ blockiness: restore.cleanup.score, edgeWidth: restore.cleanup.edgeWidth }, cleanup);
-      work = strength >= 0.999 ? cleaned : mix(rgb, cleaned, strength);
+      const measures = { blockiness: restore.cleanup.score, edgeWidth: restore.cleanup.edgeWidth };
+      const blend = (s) => (s >= 0.999 ? cleaned : s <= 0 ? rgb : mix(rgb, cleaned, s));
+      const strength = cleanupStrength(measures, cleanup);
+      const faceStrength = cleanupStrength(measures, cleanup, FACE_CLEANUP);
+      work = blend(strength);
+      faceSource = Math.abs(faceStrength - strength) < 1e-3 ? work : blend(faceStrength);
       restore.cleanup.applied = true;
       restore.cleanup.strength = Math.round(strength * 100) / 100;
     }
@@ -162,7 +184,7 @@ export async function runImagePipeline(upscaler, rgb, opts) {
       progress(body, todo.length === 1 ? "Restoring face…" : `Restoring ${todo.length} faces…`);
       restore.faces.restored = await upscaler.restoreFaces(result, todo, {
         strength: opts.faceStrength,
-        source: work,
+        source: faceSource,
         signal,
         onFace: (done, count) => progress(body + faceSpan * (done / count), count === 1 ? "Restoring face…" : `Restoring face ${done} of ${count}…`),
       });

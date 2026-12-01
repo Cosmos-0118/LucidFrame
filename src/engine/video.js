@@ -17,14 +17,14 @@ import sharp from "sharp";
 
 const COPYABLE_AUDIO = new Set(["aac", "mp3", "ac3", "eac3", "alac"]);
 
-function decodeFilters({ video, fps, smooth, matrix, duration }) {
+function decodeFilters({ video, fps, minterpolate, matrix, duration }) {
   const filters = [`fps=${fps.rational}`];
   const [sn, sd] = video.sar;
   if (sn !== sd) filters.push(`scale='trunc(iw*${sn}/${sd}/2)*2':ih`, "setsar=1"); // anamorphic → square pixels
-  if (smooth) {
-    // minterpolate needs look-ahead and otherwise drops the last few output frames. Pad the source with
-    // clones of its final frame so the real frames all get interpolated, then trim back to `duration`
-    // in the decoder so the clip (and its audio) keeps its exact length.
+  if (minterpolate) {
+    // Fallback when the RIFE model cannot run. minterpolate needs look-ahead and otherwise drops the last few output
+    // frames. Pad the source with clones of its final frame so the real frames all get interpolated, then trim back
+    // to `duration` in the decoder so the clip (and its audio) keeps its exact length.
     if (duration) filters.push("tpad=stop_mode=clone:stop_duration=1");
     filters.push(`minterpolate=fps=${fps.value * 2}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`);
   }
@@ -60,7 +60,7 @@ async function measureFrame(input, filters, signal) {
  * @param {string} [job.output]
  * @param {string} job.model
  * @param {number} job.scale
- * @param {boolean} [job.smooth] interpolate to 2× the frame rate (motion-compensated)
+ * @param {boolean} [job.smooth] interpolate to 2× the frame rate (RIFE; ffmpeg's minterpolate if RIFE cannot run)
  * @param {string} [job.outputDir]
  * @param {AbortSignal} [job.signal]
  * @param {(p:{phase:string,fraction:number,message?:string,frame?:number,frames?:number,fps?:number,etaSeconds?:number})=>void} [job.onProgress]
@@ -81,7 +81,11 @@ export async function upscaleVideoFile(upscaler, job) {
   if (video.hdr) warnings.push("HDR source: colours will look flatter than the original (tone-mapping is not applied).");
 
   const { model: modelEntry } = await upscaler.registry.resolve(model);
-  const filters = decodeFilters({ video, fps, smooth, matrix, duration: info.duration });
+  // Smooth motion: RIFE builds a frame between each pair of source frames, before upscaling (at source size).
+  const interp = smooth ? await upscaler.interpolator() : null;
+  const minterpolate = smooth && !interp;
+  if (minterpolate) warnings.push("The AI frame interpolation model could not run; used ffmpeg's motion interpolation instead.");
+  const filters = decodeFilters({ video, fps, minterpolate, matrix, duration: info.duration });
   const frame = await measureFrame(input, filters, signal);
   Upscaler.assertFits(frame.width, frame.height, scale, modelEntry.scale);
 
@@ -119,9 +123,9 @@ export async function upscaleVideoFile(upscaler, job) {
     "-movflags", "+faststart",
     tmp,
   ];
-  const decArgs = ["-v", "error", "-nostdin", "-i", input, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", filters, ...(smooth && info.duration ? ["-t", String(info.duration)] : []), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"];
+  const decArgs = ["-v", "error", "-nostdin", "-i", input, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", filters, ...(minterpolate && info.duration ? ["-t", String(info.duration)] : []), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"];
 
-  log.info(`video ${path.basename(input)}: ${frame.width}x${frame.height}@${fps.value} → ${outW}x${outH}@${outFps}${smooth ? " (smooth)" : ""}`);
+  log.info(`video ${path.basename(input)}: ${frame.width}x${frame.height}@${fps.value} → ${outW}x${outH}@${outFps}${smooth ? ` (smooth: ${interp ? `RIFE on ${interp.provider}` : "minterpolate"})` : ""}`);
 
   const bin = ffmpegPath();
   const dec = spawn(bin, decArgs, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -151,11 +155,14 @@ export async function upscaleVideoFile(upscaler, job) {
   let filled = 0;
   const recent = []; // [timestamp] of the last few finished frames, for fps/ETA
 
-  const processFrame = async () => {
-    const result = await upscaler.upscaleRGB({ data: pending, width: frame.width, height: frame.height }, { model, scale, signal });
-    if (!enc.stdin.write(result.data)) await Promise.race([once(enc.stdin, "drain"), encExit.then(() => {})]);
-    pending = Buffer.allocUnsafe(frameBytes);
-    filled = 0;
+  /** Upscale one frame (source size) and hand it to the encoder. */
+  const emit = async (data) => {
+    const result = await upscaler.upscaleRGB({ data, width: frame.width, height: frame.height }, { model, scale, signal });
+    await write(result.data);
+  };
+  const write = async (data) => {
+    lastOut = data;
+    if (!enc.stdin.write(data)) await Promise.race([once(enc.stdin, "drain"), encExit.then(() => {})]);
     frames++;
     const now = performance.now();
     recent.push(now);
@@ -170,6 +177,27 @@ export async function upscaleVideoFile(upscaler, job) {
       fps: rate,
       etaSeconds: total && rate > 0 ? (total - frames) / rate : null,
     });
+  };
+  let prev = null; // previous source frame (smooth motion)
+  let lastOut = null; // last upscaled frame written
+  let cuts = 0;
+
+  const processFrame = async () => {
+    const cur = pending;
+    pending = Buffer.allocUnsafe(frameBytes);
+    filled = 0;
+    if (interp && prev) {
+      const mid = await interp.mid(prev, cur, frame.width, frame.height);
+      signal?.throwIfAborted();
+      if (mid.cut) {
+        cuts++;
+        await write(lastOut); // a scene cut has no motion to follow: hold the previous frame (already upscaled)
+      } else {
+        await emit(mid.data);
+      }
+    }
+    await emit(cur);
+    prev = cur;
   };
 
   try {
@@ -187,12 +215,15 @@ export async function upscaleVideoFile(upscaler, job) {
           }
         }
       }
+      // n source frames give n - 1 in-between frames: repeat the last one so the clip keeps exactly 2× its frames.
+      if (interp && lastOut) await write(lastOut);
       enc.stdin.end();
     })();
 
     await Promise.race([pump, spawnFail]);
     const [decCode, encCode] = await Promise.all([decExit, encExit]);
     signal?.throwIfAborted();
+    if (cuts) log.info(`smooth: ${cuts} scene cut(s) held instead of interpolated`);
     if (frames === 0) throw new UpscaleError(`no frames could be decoded: ${tail(decErr, 3) || `ffmpeg exited with ${decCode}`}`, "bad_video");
     if (decCode !== 0) log.warn(`decoder exited with ${decCode}: ${tail(decErr, 3)}`);
     if (encCode !== 0) throw new UpscaleError(`video encoder failed: ${tail(encErr, 3) || `ffmpeg exited with ${encCode}`}`, "encode_failed");
@@ -225,6 +256,7 @@ export async function upscaleVideoFile(upscaler, job) {
     model,
     scale,
     smooth,
+    interpolation: interp ? "rife" : minterpolate ? "minterpolate" : null,
     frames,
     fps: outFps,
     hasAudio: Boolean(info.audio),

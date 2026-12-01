@@ -154,22 +154,36 @@ export async function upscaleTiled(img, opts) {
 
   const X = planAxis(width, maxSize, margin, overlap, { fixed });
   const Y = planAxis(height, maxSize, margin, overlap, { fixed });
-  const total = X.tiles.length * Y.tiles.length;
-  const input = new Float32Array(3 * X.size * Y.size);
+  const order = Y.tiles.flatMap((ty) => X.tiles.map((tx) => [tx, ty]));
+  const total = order.length;
   const TW = X.size * scale;
   const TH = Y.size * scale;
 
-  let done = 0;
+  // Pipelined: tile i+1 is gathered and handed to the model before tile i is painted, so the CPU work of one tile
+  // overlaps the inference of the next instead of leaving the GPU idle. Two input buffers alternate (a buffer must
+  // not change while its inference runs); tiles are still painted in order, so the result is identical.
+  const buffers = [new Float32Array(3 * X.size * Y.size), new Float32Array(3 * X.size * Y.size)];
+  const start = (i) => {
+    const [tx, ty] = order[i];
+    return infer(gatherTile(img.data, width, height, tx.origin, ty.origin, X.size, Y.size, buffers[i % 2]), X.size, Y.size);
+  };
+
   onTile?.(0, total);
-  for (const ty of Y.tiles) {
-    for (const tx of X.tiles) {
+  signal?.throwIfAborted();
+  let pending = start(0);
+  try {
+    for (let i = 0; i < total; i++) {
+      const tile = await pending;
+      pending = null;
       signal?.throwIfAborted();
-      gatherTile(img.data, width, height, tx.origin, ty.origin, X.size, Y.size, input);
-      const tile = await infer(input, X.size, Y.size);
+      if (i + 1 < total) pending = start(i + 1);
       if (tile.length !== 3 * TW * TH) throw new Error(`model returned ${tile.length} values, expected ${3 * TW * TH}`);
-      paintTile(out, outW, tile, TW, TH, scale, tx, ty);
-      onTile?.(++done, total);
+      paintTile(out, outW, tile, TW, TH, scale, order[i][0], order[i][1]);
+      onTile?.(i + 1, total);
     }
+  } finally {
+    // On an error or abort, let an inference still in flight finish before the caller frees or retries the session.
+    if (pending) await pending.catch(() => {});
   }
   return { data: out, width: outW, height: outH };
 }

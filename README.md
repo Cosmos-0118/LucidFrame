@@ -6,7 +6,7 @@
 
 - **Modern models** — RealPLKSR (2024) for photos and anime, a compact network for fast video.
 - **Restore pipeline** — several models work together. Blocky JPEGs and out-of-focus photos are repaired *before* upscaling, and small or damaged faces are rebuilt afterwards. It decides by itself what an image needs. [Details and results below.](#restore-multiple-models-working-together)
-- **Photos and video** — images up to 4×; video keeps its frame rate and audio, with optional motion-interpolated "smooth" playback.
+- **Photos and video** — images up to 4×; video keeps its frame rate and audio, with optional "smooth" playback that doubles the frame rate with RIFE frame interpolation (scene cuts are held, not blended).
 - **Fast on whatever you have** — DirectML on any Windows GPU (NVIDIA, AMD, Intel), CoreML on Apple Silicon, CPU everywhere. It picks the best one and falls back automatically if something goes wrong.
 - **Private by design** — no network access, no listening port, no telemetry. Originals are never modified or overwritten.
 - **Real before/after viewer** — draggable divider, zoom to 100%, batch queue with progress and cancel.
@@ -34,7 +34,7 @@ npm install
 npm start
 ```
 
-`npm start` builds the interface if needed, downloads the AI model files the first time (about 180 MB, checked against pinned SHA-256 hashes, so it resumes cleanly if interrupted) and opens the app. After that it works offline. To fetch them ahead of time: `npm run models`. Installers already contain the models and never download anything.
+`npm start` builds the interface if needed, downloads the AI model files the first time (about 205 MB, checked against pinned SHA-256 hashes, so it resumes cleanly if interrupted) and opens the app. After that it works offline. To fetch them ahead of time: `npm run models`. Installers already contain the models and never download anything.
 
 ## Using it
 
@@ -58,42 +58,106 @@ An upscaler can only enlarge what is in the picture. If the picture is a low-qua
 
 Each stage can be set to Auto, On/Always or Off in the app (**Restore** section) or on the command line (`--cleanup`, `--faces`). The result bar says what was applied.
 
-![Faces from three photos: the input, the photo model alone, the previous Restore, the current Restore and the original](docs/restore-compare.jpg)
+![Faces from three photos: the input, the photo model alone, the previous release, the current Restore and the original](docs/restore-compare.jpg)
 
-*Faces at the 75th, 50th and 25th percentile of improvement (top to bottom), not the best ones. The differences are modest, and a face of a dozen pixels (middle row) cannot be recovered by any model.*
+*Output of the current app (new Photo model) through the command line. Faces at the 75th, 50th and 25th percentile of the change from the previous release (top to bottom), not the best ones. The face restorer itself is unchanged, so faces look much as before; a face of a dozen pixels (middle row) cannot be recovered by any model.*
 
-Two things make the current Restore more faithful than the one before it. The face is rebuilt from the **original pixels**, not from the upscaler's output (which has already invented detail for a small face, and a restorer that starts from an invention drifts further from the real person). And it is blended in along the face's **true outline** (a face-parsing model), not through a fixed oval that dragged background and hair along with it.
+Two things make Restore faithful. The face is rebuilt from the **original pixels**, not from the upscaler's output (which has already invented detail for a small face, and a restorer that starts from an invention drifts further from the real person). And it is blended in along the face's **true outline** (a face-parsing model), not through a fixed oval that dragged background and hair along with it. When this design replaced the earlier Restore (October 2026), LPIPS fell on 94–95% of faces (by 0.022–0.026) and identity rose on 71–99% of them (by 0.029–0.046).
 
 Measured through the app itself (`tools/bench/compare_scenes.py`): 12 public-domain NASA group photos, 80 faces, degraded three ways, 4× results compared with the original at its own size. LPIPS is perceptual distance (lower is better); *identity* is the cosine similarity of ArcFace face embeddings (higher is better, 1.0 is the same person).
 
 | Input | Method | LPIPS | Identity |
 | --- | --- | --- | --- |
-| 640 px wide, JPEG q50 | Photo model only | 0.207 | 0.651 |
-| | Previous Restore | 0.197 | 0.632 |
-| | **Restore** | **0.175** | **0.678** |
-| 640 px wide, soft, JPEG q60 | Photo model only | 0.250 | 0.563 |
-| | Previous Restore | 0.226 | 0.547 |
-| | **Restore** | **0.200** | **0.576** |
-| 960 px wide, JPEG q70 | Photo model only | 0.148 | 0.845 |
-| | Previous Restore | 0.157 | 0.812 |
-| | **Restore** | **0.132** | **0.857** |
+| 640 px wide, JPEG q50 | Photo model only | 0.202 | 0.630 |
+| | Previous release | 0.175 | 0.678 |
+| | **Restore now** | **0.175** | **0.677** |
+| 640 px wide, soft, JPEG q60 | Photo model only | 0.237 | 0.522 |
+| | Previous release | 0.200 | 0.576 |
+| | **Restore now** | **0.199** | **0.564** |
+| 960 px wide, JPEG q70 | Photo model only | 0.149 | 0.849 |
+| | Previous release | 0.132 | 0.857 |
+| | **Restore now** | **0.132** | **0.860** |
 
-Compared with the previous Restore, the current one has the lower LPIPS on 94–95% of faces (by 0.022–0.026) and the higher identity on 71–99% of them (by 0.029–0.046). The previous one lowered identity relative to no face restoration at all; this one raises it.
+Against the previous release (December 2026: new Photo model, re-tuned cleanup) faces come out the same, within the measurement's margin, except identity on soft photos, 0.012 lower: about a third of a face's pixels still come from the upscaled image, which is now cleaned more strongly. Face restoration raises identity over the Photo model alone by 0.01–0.05 in every case.
 
 Honest notes: the degradations are synthetic and the faces come from one kind of photo (crew portraits), so this is a benchmark of this pipeline against its predecessor, not a promise about your photos. On a *single* image the result can go either way: on one portrait with four degradations the current Restore tied or was slightly worse on perceptual distance in three of four cases, which is why averages over many faces are shown. PSNR/SSIM do not improve in the hardest cases (they penalise any invented detail). **Face restoration invents plausible detail**, so a person's likeness can change slightly: the default blend strength (`--face-strength 0.7`) was chosen because identity and perceptual quality are both flat to best there; lower it, or switch faces off, if fidelity matters more than looks. Block-aligned pixel art can be mistaken for compression; set cleanup to Off for it.
 
 ### Models
 
-All four upscalers ship with the app and run offline, together with the four Restore components (about 118 MB).
+All four upscalers ship with the app and run offline, together with the four Restore components and the RIFE frame interpolator for Smooth motion (about 141 MB).
 
 | Model | Scale | Best for | Speed* |
 | --- | --- | --- | --- |
-| **Photo** | 4× native | Photographs, scans, web images | ~90 s per input megapixel |
+| **Photo** | 4× native | Photographs, scans, web images | ~100 s per input megapixel |
 | **Anime & Art** | 4× native | Anime, cartoons, illustrations | ~105 s per input megapixel |
 | **Fast** | 2× native | Video, quick previews, anything | ~5 s per input megapixel |
 | **Fast Anime** | 2× native | Anime video | ~6 s per input megapixel |
 
 \*CPU only, measured on a 4-core server CPU; a modern desktop CPU is faster and a GPU is far faster. A 1920×1080 photo is 2 MP. Any scale from 2× to 4× works with any model: a 4× model is resized down for 2×/3×, a 2× model is applied twice for 3×/4×.
+
+### How the Photo model was chosen
+
+The Photo pipeline was re-benchmarked against every newer free model we could find (December 2026), on 42 photos (30 from DIV2K, 12 NASA scenes) shrunk 4× and degraded three ways: **clean**, **web JPEG** (quality 75) and **rough** (blur, sensor noise, JPEG quality 55). Each 4× result is compared with the original. LPIPS and DISTS measure how different it *looks* (lower is better); PSNR measures pixel accuracy (higher is better). Every GPU result was checked against the CPU.
+
+![Crops from three photos: the input, the previous Photo model, the current one, and the original](docs/upscale-compare.jpg)
+
+*Each row is the photo with the median improvement for that kind of damage, not the best one. Inputs are enlarged so the pixels line up; crops are 2× zoomed without smoothing.*
+
+Photo is now **4xBHI_realplksr_dysample_real** (same author and architecture family as before, same file size, about the same speed), plus a re-tuned Auto cleanup. Through the full pipeline (`tools/bench/bench_tweaks.py`):
+
+| Input | LPIPS (before → now) | DISTS (before → now) | PSNR dB (before → now) | Now looks better on (LPIPS / DISTS) |
+| --- | --- | --- | --- | --- |
+| Clean | 0.153 → **0.147** | 0.056 → **0.047** | 26.3 → **27.3** | 57% / 79% of photos |
+| Web JPEG | 0.256 → **0.230** | 0.105 → **0.091** | 24.8 → **25.4** | 93% / 90% |
+| Rough | 0.335 → **0.316** | 0.143 → **0.128** | 23.6 → **24.0** | 69% / 88% |
+| **All** | 0.248 → **0.231** | 0.101 → **0.089** | 24.9 → **25.6** | **73% / 86%** |
+
+What was tried (raw models, all 126 inputs, `tools/bench/bench_upscalers.py`):
+
+| 4× model | LPIPS | DISTS | PSNR | GPU time vs Photo | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| 4xNomosWebPhoto_RealPLKSR (previous Photo) | 0.254 | 0.103 | 24.9 | 1× | replaced |
+| **4xBHI_realplksr_dysample_real** | **0.239** | **0.094** | 25.9 | 1× | **chosen** |
+| 4xHEART (2026, attention) GAN | 0.236 | 0.095 | 26.1 | 5–12× | best on clean photos, too slow for the gain |
+| 4xNERVE (2026) GAN / fidelity | 0.281 / 0.358 | 0.113 / 0.135 | 26.0 / 27.0 | ~2× | higher PSNR, looks worse |
+| 4xNomos2_realplksr_dysample | 0.265 | 0.114 | 24.6 | 1× | good on web JPEGs only |
+| Real-ESRGAN x4plus (2021) | 0.253 | 0.118 | 24.7 | 0.6× | best on rough, poor on clean |
+| 4xBHI_dat2_real | — | — | — | ~6× | over 2 s per GPU tile: not shippable |
+
+The 2× models were checked the same way: Fast stays. PULSE (2026) is better on clean video frames but falls apart on compressed ones (on LPIPS it loses on 98–100% of JPEG inputs), and NERVE 2× is better on damaged frames but 27× slower, which defeats the point of Fast.
+
+Tweaks measured on top of the model, and kept only when they helped:
+
+- **Auto cleanup thresholds (kept).** Cleanup before upscaling helped every rough photo in the test (at its best strength, LPIPS + DISTS fell by 0.01–0.16) and hurts clean ones. Auto now starts cleaning at a blockiness of 1.14 instead of 1.25, at 75% strength, full from 1.29; on held-out photos this beat the old setting in 10 of 10 cross-validation splits. It cleans 90% of the rough inputs (was 38%), 10% of web JPEGs and 5% of clean photos. The face restorer keeps reading pixels cleaned with the gentler, face-calibrated curve: given the stronger cleanup, it lost likeness on 80 benchmark faces.
+- **Test-time averaging (rejected).** Averaging over 2 flips or 8 flips/rotations raises PSNR but looks worse (LPIPS 0.244 / 0.267 vs 0.239): it averages away the generated texture.
+- **Weight blending with Nomos2 (rejected).** BHI was fine-tuned from Nomos2, so their weights can be mixed; 85/15 and 70/30 blends were worse than BHI alone.
+
+**GPU correctness.** The benchmark found that DirectML (on an AMD RX 9060 XT) returned systematically wrong output for the DySample upsampler in the Photo and Anime models above 256 px tiles: the same wrong pixels on every run, which no self-check based on the output alone can see. The Anime model in earlier releases was affected. The cause is a single GridSample whose output exceeds ~256 MB; the models are now exported with one GridSample per channel group (same arithmetic), which matches the CPU at every tile size. `LUCIDFRAME_TEST_GPU=1 node --test tests/gpu.test.js` compares every model on the GPU with the CPU at every tile size the app may use.
+
+**Speed.** Same photos, same output quality, previous release vs now (RX 9060 XT, DirectML, command line, PNG output):
+
+| Job | Before | Now |
+| --- | --- | --- |
+| One 1200×800 web photo | 10.6 s | **7.8 s** (1.35×) |
+| One damaged 800 px JPEG (cleanup + upscale) | 14.7 s | **9.6 s** (1.54×) |
+| Four photos in one batch | 42.1 s | **35.3 s** (1.19×) |
+
+Where it comes from: the GPU window size is chosen per image (fixed 512 px windows spent up to 40% of the work on padding and overlap; 448 px needs 23% less for a 1200×800 photo), a model that has passed the GPU self-check on this GPU and driver skips it next time (a driver update re-runs it), the cleanup and upscaling models stay loaded together during a batch, and the next tile is prepared while the GPU works on the current one.
+
+### Smooth motion
+
+**Smooth** doubles a video's frame rate. It now builds each new frame with [RIFE](https://github.com/hzwer/Practical-RIFE) v4.26, a neural frame interpolator, instead of ffmpeg's `minterpolate`. A scene cut is held (the previous frame repeats) instead of being blended into a ghost of both shots. If the model cannot run, the app falls back to `minterpolate` and says so.
+
+![Middle frames built by ffmpeg minterpolate and by RIFE, next to the real middle frame](docs/interp-compare.jpg)
+
+*Middlebury sequences: frames 9 and 11 in, frame 10 out. Rows are the 75th and 50th percentile of improvement; crops are where the motion is.*
+
+| Method (20 frame pairs, Middlebury) | PSNR | SSIM | LPIPS | Better than minterpolate on |
+| --- | --- | --- | --- | --- |
+| ffmpeg minterpolate (before) | 31.14 | 0.911 | 0.064 | — |
+| **RIFE v4.26 (now)** | **31.62** | **0.923** | **0.025** | **20 of 20** pairs (LPIPS) |
+
+On the GPU, RIFE takes about 90 ms per 720p frame and 145 ms per 1080p frame (RX 9060 XT, DirectML), small next to the upscaling itself.
 
 ### Command line
 
@@ -156,7 +220,7 @@ To cut a release, push a tag like `v2.3.0`; GitHub Actions writes that version i
 
 ### Where the model files live
 
-The converted `.onnx` files (about 180 MB) are **not in git**: they are assets of a GitHub release named by `"release"` in `models/manifest.json`, and the manifest pins each file's size and SHA-256. `npm run models` (also run automatically by `npm start`, `npm test`, `npm run pack` and CI) downloads whatever is missing, refuses anything whose hash does not match, and leaves no half-written files. CI caches them by manifest hash. Set `LUCIDFRAME_MODELS_URL` to use a mirror.
+The converted `.onnx` files (about 205 MB) are **not in git**: they are assets of a GitHub release named by `"release"` in `models/manifest.json`, and the manifest pins each file's size and SHA-256. `npm run models` (also run automatically by `npm start`, `npm test`, `npm run pack` and CI) downloads whatever is missing, refuses anything whose hash does not match, and leaves no half-written files. CI caches them by manifest hash. Set `LUCIDFRAME_MODELS_URL` to use a mirror.
 
 To change a model: run `tools/convert_models.py --release models-N` (needs Python once; see its header; the face restorer and face parser are built by `tools/convert_faces.py` instead), upload the resulting `.onnx` files as assets of a new release tagged `models-N` (a normal GitHub release; untick "Set as the latest release"), and commit the updated `models/manifest.json`. The manifest names a single release, so that release must hold **every** file the manifest lists, not only the ones that changed. End users and normal development never need Python.
 

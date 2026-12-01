@@ -50,7 +50,7 @@ const client = new EngineClient({
       serviceName: "LucidFrame Engine",
       // Inherit (never "pipe"): an undrained pipe fills at ~64 KB and would block the engine mid-job.
       stdio: "inherit",
-      env: { ...process.env, LUCIDFRAME_LOG_FILE: path.join(logsDir, "engine.log") },
+      env: { ...process.env, LUCIDFRAME_LOG_FILE: path.join(logsDir, "engine.log"), LUCIDFRAME_CACHE_DIR: path.join(userData, "cache") },
     }),
   initParams: { modelsDir, device: process.env.LUCIDFRAME_DEVICE, previewDir },
 });

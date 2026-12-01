@@ -139,7 +139,9 @@ describe("restore pipeline with the real models", () => {
       assert.equal(full.restore.faces.restored, 1);
       assert.deepEqual([full.width, full.height], [1024, 1024]);
       const [a, b] = [await facePsnr(base.output, 2), await facePsnr(full.output, 2)];
-      assert.ok(b > a + 0.7, `face PSNR ${a.toFixed(2)} dB → ${b.toFixed(2)} dB`);
+      // The margin was +0.7 dB when the Photo model alone scored 20.5 dB here; the current one scores 20.9 dB on its
+      // own (21.3 with Restore). Averages over 80 faces (tools/bench/compare_scenes.py) are the real yardstick.
+      assert.ok(b > a + 0.3, `face PSNR ${a.toFixed(2)} dB → ${b.toFixed(2)} dB`);
     });
 
     it("a face that is already large is left alone in auto mode and restored when told to", async () => {

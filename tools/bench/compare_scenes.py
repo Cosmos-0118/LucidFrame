@@ -39,10 +39,14 @@ def degrade(gt: np.ndarray, width: int, blur: float, noise: float, quality: int)
     return cv2.imdecode(enc, cv2.IMREAD_COLOR)[:, :, ::-1]
 
 
-def run(node: str, repo: Path, src: Path, out_dir: Path, extra: list[str]) -> Path:
+def run(node: str, repo: Path, src: Path, out_dir: Path, extra: list[str], models: Path | None = None) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd = [node, str(repo / "bin" / "lucidframe.js"), str(src), "-m", "photo", "-s", "4", "--format", "png", "--out-dir", str(out_dir), *extra]
-    r = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, env={**os.environ, "LUCIDFRAME_LOG_LEVEL": "error"})
+    env = {k: v for k, v in os.environ.items() if k != "LUCIDFRAME_MODELS"}
+    env["LUCIDFRAME_LOG_LEVEL"] = "error"
+    if models:
+        env["LUCIDFRAME_MODELS"] = str(models)
+    r = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, env=env)
     if r.returncode != 0:
         raise SystemExit(f"{' '.join(cmd)}\n{r.stdout}\n{r.stderr}")
     return next(out_dir.glob(f"{src.stem}_lucid_4x*.png"))
@@ -55,8 +59,12 @@ def main():
     ap.add_argument("--node", required=True)
     ap.add_argument("--scenes", type=int, default=12)
     ap.add_argument("--regimes", nargs="*", default=list(REGIMES))
+    ap.add_argument("--before-models", type=Path, help="models folder for the --before app (LUCIDFRAME_MODELS)")
+    ap.add_argument("--out", type=Path, default=ROOT / ".bench" / "out" / "compare_scenes.json")
     args = ap.parse_args()
     args.before, args.after = args.before.resolve(), args.after.resolve()
+    if args.before_models:
+        args.before_models = args.before_models.resolve()  # the CLI runs with the worktree as its cwd
 
     metrics, det = Metrics(), YuNet()
     scenes = sorted((ROOT / ".bench" / "data" / "scenes").glob("*.jpg"))[: args.scenes]
@@ -76,7 +84,7 @@ def main():
                 # the source is re-encoded at q98 on top of the degradation; the degradation itself already is the JPEG
                 outputs = {
                     "photo model, no faces": run(args.node, args.after, src, tmp / "o_nofaces" / f.stem, ["--faces", "off"]),
-                    "before": run(args.node, args.before, src, tmp / "o_before" / f.stem, []),
+                    "before": run(args.node, args.before, src, tmp / "o_before" / f.stem, [], args.before_models),
                     "after": run(args.node, args.after, src, tmp / "o_after" / f.stem, []),
                 }
                 imgs = {k: np.ascontiguousarray(cv2.imread(str(p))[:, :, ::-1]) for k, p in outputs.items()}
@@ -87,8 +95,7 @@ def main():
                             rows.append({"regime": regime, "scene": f.name, "face": i, "variant": k, **sc})
                 print(f"{regime[:1]} {f.name}: {len(gt_faces)} faces", flush=True)
 
-    out = ROOT / ".bench" / "out" / "compare_scenes.json"
-    out.write_text(json.dumps(rows, indent=1))
+    args.out.write_text(json.dumps(rows, indent=1))
     for regime in args.regimes:
         sel = [r for r in rows if r["regime"] == regime]
         keys = sorted({(r["scene"], r["face"]) for r in sel})

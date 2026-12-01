@@ -43,16 +43,17 @@ SOURCES = [
         "id": "photo",
         "name": "Photo",
         "tagline": "Best quality for photographs",
-        "description": "RealPLKSR trained on web photography with realistic noise, "
-                       "lens blur and JPEG/WebP compression. Sharp, natural detail.",
+        "description": "RealPLKSR (DySample) trained on a large curated photo set with realistic blur, "
+                       "noise and repeated compression. Sharp, natural detail; on our benchmark the most "
+                       "faithful and best-looking 4× model across clean, web and degraded photos.",
         "kind": "quality",
-        "weights": "4xNomosWebPhoto_RealPLKSR.safetensors",
+        "weights": "4xBHI_realplksr_dysample_real.safetensors",
         "license": "CC-BY-4.0",
         "author": "Philip Hofmann (Phhofm)",
         "source": {
-            "url": "https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR",
-            "revision": "49d5da19489e645e870eb076ea84815471f27ef4",
-            "sha256": "9be0228f98156a100d6636d99b373ed2785b999723f9adc4cca504329ab157f2",
+            "url": "https://huggingface.co/Phips/4xBHI_realplksr_dysample_real",
+            "revision": "04267a3c6d487e6ed883e567dedd7f09135e6deb",
+            "sha256": "e4cbccc2e3c1890c4f5268f575ad1aee2e224cf3f37e2fc74451eb5bfa6a75c2",
         },
     },
     {
@@ -157,6 +158,12 @@ def _dysample_forward(self, x: torch.Tensor) -> torch.Tensor:
     which the tracer freezes at the export size and silently breaks every other
     input size. cumsum-of-ones keeps H and W symbolic and is numerically
     identical.
+
+    The pixel grid is also expanded to the offsets' full (B, 2, groups, H, W)
+    shape *before* it is added to them. Left as a broadcast, DirectML on an AMD
+    RX 9060 XT fused the add into a kernel that misplaced whole rows at 256 px
+    windows (two corrupted bands per tile, up to 0.8 off); the explicit shape
+    avoids that fused broadcast and is exact on CPU and GPU.
     """
     offset = self.offset(x) * self.scope(x).sigmoid() * 0.5 + self.init_pos
     B, _, H, W = offset.shape
@@ -164,10 +171,10 @@ def _dysample_forward(self, x: torch.Tensor) -> torch.Tensor:
 
     ones_row = torch.ones_like(x[:1, :1, :, :1])  # (1,1,H,1)
     ones_col = torch.ones_like(x[:1, :1, :1, :])  # (1,1,1,W)
-    zeros = torch.zeros_like(x[:1, :1])           # (1,1,H,W)
-    ys = torch.cumsum(ones_row, 2) - 0.5 + zeros
-    xs = torch.cumsum(ones_col, 3) - 0.5 + zeros
-    coords = torch.stack([xs, ys], dim=1)         # (1,2,1,H,W)
+    zeros = torch.zeros_like(offset)              # (B,2,G,H,W)
+    ys = torch.cumsum(ones_row, 2) - 0.5
+    xs = torch.cumsum(ones_col, 3) - 0.5
+    coords = torch.cat([xs.unsqueeze(1) + zeros[:, :1], ys.unsqueeze(1) + zeros[:, 1:]], 1)  # (B,2,G,H,W)
     normalizer = torch.stack([ones_col.sum(), ones_row.sum()]).view(1, 2, 1, 1, 1)
     coords = 2 * (coords + offset) / normalizer - 1
 
@@ -178,13 +185,19 @@ def _dysample_forward(self, x: torch.Tensor) -> torch.Tensor:
         .contiguous()
         .flatten(0, 1)
     )
-    output = torch.nn.functional.grid_sample(
-        x.reshape(B * self.groups, -1, H, W),
-        coords,
-        mode="bilinear",
-        align_corners=False,
-        padding_mode="border",
-    ).view(B, -1, self.scale * H, self.scale * W)
+    # One grid_sample per group instead of one over (B*groups): DirectML returns wrong values when a single
+    # GridSample output exceeds ~256 MB (4 groups x 12 channels x 2048^2 at 512 px windows is 800 MB; exact up to
+    # 256 px windows, 200 MB). Per group, a 512 px window stays at 200 MB. Same arithmetic, same result.
+    G, sH, sW = self.groups, self.scale * H, self.scale * W
+    xg = x.reshape(B, G, -1, H, W)
+    grid = coords.view(B, G, sH, sW, 2)
+    output = torch.stack(
+        [
+            torch.nn.functional.grid_sample(xg[:, g], grid[:, g], mode="bilinear", align_corners=False, padding_mode="border")
+            for g in range(G)
+        ],
+        1,
+    ).view(B, -1, sH, sW)
     if self.end_convolution:
         output = self.end_conv(output)
     return output
@@ -335,7 +348,7 @@ def main() -> None:
     if not release:
         sys.exit("pass --release <tag>: the GitHub release the converted files will be uploaded to, e.g. models-1")
     manifest = {"version": 4, "release": release, "models": models, "tools": tools}
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", newline="\n")  # LF on Windows too
     print(f"wrote {manifest_path}")
     print(f"Next: upload the .onnx files in {args.out} as assets of release '{release}', commit manifest.json.")
 

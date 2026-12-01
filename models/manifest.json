@@ -1,23 +1,23 @@
 {
   "version": 4,
-  "release": "models-4",
+  "release": "models-5",
   "models": [
     {
       "id": "photo",
       "name": "Photo",
       "tagline": "Best quality for photographs",
-      "description": "RealPLKSR trained on web photography with realistic noise, lens blur and JPEG/WebP compression. Sharp, natural detail.",
+      "description": "RealPLKSR (DySample) trained on a large curated photo set with realistic blur, noise and repeated compression. Sharp, natural detail; on our benchmark the most faithful and best-looking 4\u00d7 model across clean, web and degraded photos.",
       "kind": "quality",
       "scale": 4,
       "file": "photo.onnx",
-      "size": 29902622,
-      "sha256": "44ca3ad254ca0cdccac56c7c229b1959e90760bbdd207f227d2160b20aa03911",
+      "size": 29974037,
+      "sha256": "e911cfc16171510fe60700fb604632857012887fbca1b276cb034c8886963d71",
       "license": "CC-BY-4.0",
       "author": "Philip Hofmann (Phhofm)",
       "source": {
-        "url": "https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR",
-        "revision": "49d5da19489e645e870eb076ea84815471f27ef4",
-        "sha256": "9be0228f98156a100d6636d99b373ed2785b999723f9adc4cca504329ab157f2"
+        "url": "https://huggingface.co/Phips/4xBHI_realplksr_dysample_real",
+        "revision": "04267a3c6d487e6ed883e567dedd7f09135e6deb",
+        "sha256": "e4cbccc2e3c1890c4f5268f575ad1aee2e224cf3f37e2fc74451eb5bfa6a75c2"
       }
     },
     {
@@ -28,8 +28,8 @@
       "kind": "quality",
       "scale": 4,
       "file": "anime.onnx",
-      "size": 29968804,
-      "sha256": "c2a8fa699877961002e3e8a8a8061285ecd72ef26371c7c3f488ac904f6de461",
+      "size": 29974037,
+      "sha256": "df39ae9e503d007a0998546489aed0b963932b331a4d3a30184c0afd980ae2d4",
       "license": "CC-BY-4.0",
       "author": "Philip Hofmann (Phhofm)",
       "source": {
@@ -142,6 +142,23 @@
         "url": "https://github.com/facefusion/facefusion-assets/releases/download/models-3.1.0/bisenet_resnet_18.onnx",
         "revision": "models-3.1.0",
         "sha256": "2218b6183c26ca5c83303232d682a536c670c13ea9695f716c777d1f244eefe9"
+      }
+    },
+    {
+      "id": "interpolate",
+      "name": "Frame interpolation",
+      "role": "interpolate",
+      "description": "RIFE v4.26 estimates the motion between two video frames and builds the frame halfway between them, for Smooth motion (2\u00d7 frame rate).",
+      "scale": 1,
+      "file": "interpolate.onnx",
+      "size": 22795009,
+      "sha256": "787116b011de41240731fbc2a54f988a396ed24a9b3430e7933ba27343f79ab0",
+      "license": "MIT",
+      "author": "Zhewei Huang et al. (RIFE, Practical-RIFE)",
+      "source": {
+        "url": "https://github.com/hzwer/Practical-RIFE",
+        "revision": "v4.26 (2024-09-21)",
+        "sha256": "c2452dd2b244947d4be580156bbead60d6b72af5736860f7d6b3f99648c9c4cc"
       }
     }
   ]

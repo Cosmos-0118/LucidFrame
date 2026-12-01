@@ -40,9 +40,10 @@ describe("model registry", () => {
       ["face-detect", "face-detect", "MIT"],
       ["face-restore", "face-restore", "Apache-2.0"],
       ["face-parse", "face-parse", "MIT"],
+      ["interpolate", "interpolate", "MIT"],
     ]);
     // each component's licence text is its own licensor's, so they are looked up by component, not by licence name
-    const texts = { dejpeg: "CC-BY-4.0.txt", "face-detect": "YuNet-MIT.txt", "face-restore": "RestoreFormerPlusPlus-Apache-2.0.txt", "face-parse": "BiSeNet-face-parsing-MIT.txt" };
+    const texts = { dejpeg: "CC-BY-4.0.txt", "face-detect": "YuNet-MIT.txt", "face-restore": "RestoreFormerPlusPlus-Apache-2.0.txt", "face-parse": "BiSeNet-face-parsing-MIT.txt", interpolate: "RIFE-MIT.txt" };
     for (const t of registry.tools) {
       assert.ok(tools.find((x) => x.id === t.id).available, `${t.id} file missing`);
       const file = path.join(defaultModelsDir(), t.file);
